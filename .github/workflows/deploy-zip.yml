@@ -2,7 +2,8 @@ name: Deploy ZIP Website
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
   workflow_dispatch:
   schedule:
     - cron: "17 */2 * * *"
@@ -14,14 +15,14 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    runs-on: ubuntu-latest
+
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
@@ -33,10 +34,20 @@ jobs:
           mkdir site
           unzip -o website.zip -d site
 
+      - name: Validate calendar configuration
+        env:
+          BOOKING_ICAL_URL: ${{ secrets.BOOKING_ICAL_URL }}
+          AIRBNB_ICAL_URL: ${{ secrets.AIRBNB_ICAL_URL }}
+        run: |
+          if [ -z "$BOOKING_ICAL_URL" ] || [ -z "$AIRBNB_ICAL_URL" ]; then
+            echo "::error::Missing BOOKING_ICAL_URL or AIRBNB_ICAL_URL repository secret."
+            exit 1
+          fi
+
       - name: Refresh Booking and Airbnb availability
         env:
-          BOOKING_ICAL_URL: "https://ical.booking.com/v1/export?t=f417174c-656a-4f9d-b8eb-b26d0589cefd"
-          AIRBNB_ICAL_URL: "https://www.airbnb.com/calendar/ical/903230845479392549.ics?t=0d3f54a3d02143a0b71c9f12ff79d433&locale=hr"
+          BOOKING_ICAL_URL: ${{ secrets.BOOKING_ICAL_URL }}
+          AIRBNB_ICAL_URL: ${{ secrets.AIRBNB_ICAL_URL }}
         run: python3 site/scripts/sync_calendar.py site/busy-dates.json
 
       - name: Setup Pages
@@ -47,9 +58,26 @@ jobs:
         with:
           path: site
 
-      - name: Allow uploaded Pages artifact to become available
+      - name: Wait for artifact indexing
+        run: sleep 15
+
+      - name: Deploy to GitHub Pages - first attempt
+        id: deploy_first
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before deployment retry
+        if: ${{ steps.deploy_first.outcome == 'failure' }}
         run: sleep 30
 
-      - name: Deploy to GitHub Pages
-        id: deployment
+      - name: Deploy to GitHub Pages - second attempt
+        id: deploy_second
+        if: ${{ steps.deploy_first.outcome == 'failure' }}
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      - name: Fail if both attempts fail
+        if: ${{ steps.deploy_first.outcome == 'failure' && steps.deploy_second.outcome == 'failure' }}
+        run: |
+          echo "::error::GitHub Pages deployment failed twice; inspect deployment logs."
+          exit 1
